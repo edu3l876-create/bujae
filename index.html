@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>오늘의 부재 현황</title>
+<style>
+  :root{--bg:#f5f6f8;--card:#fff;--line:#e3e6ea;--text:#1f2328;--sub:#667085;--accent:#2f6fde;--full:#d9480f;--part:#2f6fde}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Malgun Gothic","Apple SD Gothic Neo",sans-serif;font-size:15px;line-height:1.5}
+  .wrap{max-width:760px;margin:0 auto;padding:20px 16px 48px}
+  h1{font-size:20px;margin:0 0 4px}
+  .desc{color:var(--sub);font-size:13px;margin:0 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+  textarea{width:100%;height:130px;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:13px;font-family:inherit;resize:vertical}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  button{border:1px solid var(--line);background:#fff;border-radius:8px;padding:7px 12px;font-size:14px;cursor:pointer;font-family:inherit}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button:hover{filter:brightness(.97)}
+  input[type=date],input[type=time]{border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:14px;font-family:inherit}
+  .datebar{justify-content:space-between}
+  .datetitle{font-size:18px;font-weight:700}
+  .settings{font-size:13px;color:var(--sub);margin-top:10px}
+  .settings input{font-size:13px;padding:3px 6px}
+  h2{font-size:15px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+  .badge{display:inline-block;min-width:24px;padding:0 8px;border-radius:12px;font-size:13px;color:#fff;text-align:center}
+  .b-full{background:var(--full)} .b-part{background:var(--part)}
+  ul{list-style:none;margin:0;padding:0}
+  li{display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--line);align-items:baseline}
+  li:first-child{border-top:none}
+  .name{font-weight:600;min-width:64px}
+  .type{color:var(--sub);min-width:84px}
+  .time{font-variant-numeric:tabular-nums}
+  .note{color:var(--sub);font-size:13px;margin-left:auto}
+  .empty{color:var(--sub);font-size:14px}
+  .msg{font-size:13px;color:var(--sub);margin-top:8px}
+  .warn{color:#b42318}
+  @media (max-width:480px){ .type{min-width:70px} .note{margin-left:0;width:100%} li{flex-wrap:wrap} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>부재 현황</h1>
+  <p class="desc">NEIS 근무상황 목록을 드래그해서 복사한 뒤 아래에 붙여넣으세요. 붙여넣은 내용은 이 브라우저 안에서만 처리되고 어디에도 저장·전송되지 않습니다.</p>
+
+  <div class="card">
+    <textarea id="src" placeholder="예) 김재덕(J101015383)	지각	2026-12-01 08:40 ~ 2026-12-01 13:20"></textarea>
+    <div class="row" style="margin-top:8px">
+      <button class="primary" id="btnRun">정리하기</button>
+      <button id="btnClear">지우기</button>
+    </div>
+    <div class="msg" id="msg"></div>
+    <div class="settings">
+      근무시간 <input type="time" id="ws" value="08:40"> ~ <input type="time" id="we" value="16:40">
+      (이 시간 전체가 빠지면 '종일'로 분류)
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row datebar">
+      <div class="row">
+        <button id="prev">◀</button>
+        <span class="datetitle" id="dateTitle"></span>
+        <button id="next">▶</button>
+      </div>
+      <div class="row">
+        <button id="today">오늘</button>
+        <button id="tomorrow">내일</button>
+        <input type="date" id="datePick">
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>종일 부재 <span class="badge b-full" id="cntFull">0</span></h2>
+    <ul id="listFull"></ul>
+  </div>
+
+  <div class="card">
+    <h2>시간 부재 <span class="badge b-part" id="cntPart">0</span></h2>
+    <ul id="listPart"></ul>
+  </div>
+
+  <div class="row">
+    <button id="btnCopy">문자로 복사</button>
+    <span class="msg" id="copyMsg"></span>
+  </div>
+</div>
+
+<script>
+// 매일 같은 시간대가 반복되는 종별 (여러 날로 등록돼도 날마다 시작~끝 시각만 적용)
+const DAILY_TYPES = ['육아시간','모성보호시간','지각','조퇴','외출','임신검진','수유시간'];
+
+let records = [];
+let curDate = todayStr();
+
+const $ = id => document.getElementById(id);
+
+function todayStr(offset=0){
+  const d = new Date(); d.setDate(d.getDate()+offset);
+  return fmt(d);
+}
+function fmt(d){
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+function addDays(s,n){
+  const [y,m,d]=s.split('-').map(Number); const dt=new Date(y,m-1,d+n); return fmt(dt);
+}
+function toMin(t){ const [h,m]=t.split(':').map(Number); return h*60+m; }
+function shortDate(s){ const [,m,d]=s.split('-').map(Number); return m+'/'+d; }
+function dow(s){ const [y,m,d]=s.split('-').map(Number); return '일월화수목금토'[new Date(y,m-1,d).getDay()]; }
+
+function parse(text){
+  const nameRe = /([가-힣A-Za-z·]{2,})\s*\(\s*[A-Za-z]?\d{5,}\s*\)/g;
+  const dateRe = /(\d{4}-\d{2}-\d{2})\s*(\d{1,2}:\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})\s*(\d{1,2}:\d{2})/;
+  const hits = [];
+  let m;
+  while((m = nameRe.exec(text))){ hits.push({name:m[1], start:m.index, end:nameRe.lastIndex}); }
+  const out = [];
+  hits.forEach((h,i)=>{
+    const seg = text.slice(h.end, i+1<hits.length ? hits[i+1].start : text.length);
+    const dm = seg.match(dateRe);
+    if(!dm) return;
+    let type = seg.slice(0, dm.index).replace(/\s+/g,' ').trim();
+    type = type.split(' ').filter(Boolean)[0] || '기타';
+    out.push({name:h.name, type, sd:dm[1], st:pad(dm[2]), ed:dm[3], et:pad(dm[4])});
+  });
+  return out;
+}
+function pad(t){ const [h,m]=t.split(':'); return h.padStart(2,'0')+':'+m; }
+
+function isDaily(type){ return DAILY_TYPES.some(k=>type.includes(k)); }
+
+function compute(date){
+  const ws = $('ws').value || '08:40', we = $('we').value || '16:40';
+  const W0 = toMin(ws), W1 = toMin(we);
+  const full=[], part=[];
+  records.forEach(r=>{
+    if(date < r.sd || date > r.ed) return;
+    let s, e;
+    if(isDaily(r.type)){ s=r.st; e=r.et; if(toMin(s)>=toMin(e)){ s=ws; e=we; } }
+    else { s = date===r.sd ? r.st : ws; e = date===r.ed ? r.et : we; }
+    const isFull = toMin(s)<=W0 && toMin(e)>=W1;
+    const multi = r.sd!==r.ed;
+    if(isFull) full.push({...r, note: multi ? '~'+shortDate(r.ed)+'까지' : ''});
+    else part.push({...r, s, e, note: multi ? shortDate(r.sd)+'~'+shortDate(r.ed) : ''});
+  });
+  full.sort((a,b)=>a.type.localeCompare(b.type,'ko')||a.name.localeCompare(b.name,'ko'));
+  part.sort((a,b)=>a.s.localeCompare(b.s)||a.e.localeCompare(b.e)||a.name.localeCompare(b.name,'ko'));
+  return {full, part};
+}
+
+function esc(s){ return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function render(){
+  $('dateTitle').textContent = shortDate(curDate)+' ('+dow(curDate)+')';
+  $('datePick').value = curDate;
+  const {full, part} = compute(curDate);
+  $('cntFull').textContent = full.length;
+  $('cntPart').textContent = part.length;
+  $('listFull').innerHTML = full.length ? full.map(r=>
+    `<li><span class="name">${esc(r.name)}</span><span class="type">${esc(r.type)}</span><span class="note">${esc(r.note)}</span></li>`).join('')
+    : '<li class="empty">'+(records.length?'없음':'목록을 붙여넣어 주세요')+'</li>';
+  $('listPart').innerHTML = part.length ? part.map(r=>
+    `<li><span class="name">${esc(r.name)}</span><span class="type">${esc(r.type)}</span><span class="time">${r.s}~${r.e}</span><span class="note">${esc(r.note)}</span></li>`).join('')
+    : '<li class="empty">'+(records.length?'없음':'')+'</li>';
+}
+
+function summaryText(){
+  const {full, part} = compute(curDate);
+  let t = `[${shortDate(curDate)}(${dow(curDate)}) 부재 현황]\n`;
+  t += `■ 종일 ${full.length}명\n`;
+  full.forEach(r=> t += `- ${r.name} ${r.type}${r.note?' ('+r.note+')':''}\n`);
+  t += `■ 시간 ${part.length}건\n`;
+  part.forEach(r=> t += `- ${r.s}~${r.e} ${r.name} ${r.type}\n`);
+  return t.trim();
+}
+
+function run(){
+  records = parse($('src').value);
+  const msg = $('msg');
+  if(!records.length){ msg.innerHTML='<span class="warn">인식된 항목이 없습니다. 이름(아이디)·종별·기간이 포함되게 복사했는지 확인해 주세요.</span>'; render(); return; }
+  const names = new Set(records.map(r=>r.name)).size;
+  msg.textContent = `${records.length}건 인식 (${names}명)`;
+  // 오늘 해당 항목이 없으면 가장 가까운 이후 날짜로 이동
+  if(!records.some(r=>curDate>=r.sd && curDate<=r.ed)){
+    const after = records.map(r=>r.sd).filter(d=>d>=todayStr()).sort();
+    if(after.length) curDate = after[0];
+  }
+  render();
+}
+
+$('btnRun').onclick = run;
+$('src').addEventListener('paste', ()=> setTimeout(run, 0));
+$('btnClear').onclick = ()=>{ $('src').value=''; records=[]; $('msg').textContent=''; render(); };
+$('prev').onclick = ()=>{ curDate=addDays(curDate,-1); render(); };
+$('next').onclick = ()=>{ curDate=addDays(curDate,1); render(); };
+$('today').onclick = ()=>{ curDate=todayStr(); render(); };
+$('tomorrow').onclick = ()=>{ curDate=todayStr(1); render(); };
+$('datePick').onchange = e=>{ if(e.target.value){ curDate=e.target.value; render(); } };
+['ws','we'].forEach(id=> $(id).onchange = ()=>{ try{localStorage.setItem('bujae_'+id,$(id).value);}catch(e){} render(); });
+try{ ['ws','we'].forEach(id=>{ const v=localStorage.getItem('bujae_'+id); if(v) $(id).value=v; }); }catch(e){}
+$('btnCopy').onclick = async ()=>{
+  const t = summaryText();
+  try{ await navigator.clipboard.writeText(t); }
+  catch(e){ const ta=document.createElement('textarea'); ta.value=t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+  $('copyMsg').textContent='복사했습니다'; setTimeout(()=>$('copyMsg').textContent='',1500);
+};
+render();
+</script>
+</body>
+</html>
