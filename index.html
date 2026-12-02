@@ -51,6 +51,10 @@
       <input type="file" id="file" accept="image/*" hidden>
       <span id="dropText"><b>캡처 붙여넣기(Ctrl+V)</b> · 클릭해서 이미지 선택 · 끌어다 놓기</span>
     </label>
+    <div class="row" style="margin-top:8px">
+      <button id="btnDelDay">이 날짜 캡처 지우기</button>
+      <button id="btnClearAll">전체 지우기</button>
+    </div>
     <div class="msg" id="ocrMsg"></div>
     <details id="txtBox" style="margin-top:10px">
       <summary style="cursor:pointer;font-size:13px;color:var(--sub)">인식된 글자 보기·고치기 (텍스트로 붙여넣어도 됩니다)</summary>
@@ -209,16 +213,20 @@ function inferDate(recs){
   const top = ds.filter(d=>cnt[d]===max).sort();
   return top.includes(curDate) ? curDate : top[0];
 }
-function splitSegs(text){
-  const raw = [{date:null, lines:[]}];
+function rawSegs(text){
+  const raw = [{date:null, mark:null, lines:[]}];
   text.split(/\r?\n/).forEach(line=>{
     const m = line.match(MARK_RE);
-    if(m) raw.push({date:m[1], lines:[]});
+    if(m) raw.push({date:m[1], mark:line, lines:[]});
     else raw[raw.length-1].lines.push(line);
   });
-  return raw.map(s=>{
+  raw.forEach(s=>{ if(!s.date){ const r=dedupe(parse(s.lines.join('\n'))); if(r.length) s.date=inferDate(r); } });
+  return raw;
+}
+function splitSegs(text){
+  return rawSegs(text).map(s=>{
     const recs = dedupe(parse(s.lines.join('\n')));
-    return {date: s.date || (recs.length ? inferDate(recs) : null), recs};
+    return {date: s.date, recs};
   }).filter(s=>s.recs.length);
 }
 function recordsFor(date){
@@ -389,7 +397,21 @@ drop.addEventListener('drop',e=>{e.preventDefault();drop.classList.remove('over'
 
 $('btnRun').onclick = run;
 $('src').addEventListener('paste', ()=> setTimeout(run, 0));
-$('btnClear').onclick = ()=>{ if(!confirm('누적된 캡처 내용을 모두 지울까요?')) return; $('src').value=''; saveSrc(); records=[]; $('msg').textContent=''; render(); };
+const DROP_HTML = $('drop').innerHTML;
+function resetDrop(){ $('drop').innerHTML = DROP_HTML; bindFile(); $('ocrMsg').textContent=''; }
+function clearAll(){ if(!confirm('누적된 캡처 내용을 모두 지울까요?')) return; $('src').value=''; saveSrc(); records=[]; segs=[]; $('msg').textContent=''; resetDrop(); render(); }
+$('btnClear').onclick = clearAll;
+$('btnClearAll').onclick = clearAll;
+$('btnDelDay').onclick = ()=>{
+  const raw = rawSegs($('src').value);
+  if(!raw.some(s=>s.date===curDate)){ $('msg').textContent = shortDate(curDate)+' 캡처가 없습니다.'; return; }
+  if(!confirm(shortDate(curDate)+'('+dow(curDate)+') 캡처를 지울까요? 다른 날짜는 그대로 둡니다.')) return;
+  $('src').value = raw.filter(s=>s.date!==curDate)
+    .map(s=>(s.mark? s.mark+'\n' : '') + s.lines.join('\n')).join('\n').trim();
+  resetDrop();
+  run();
+  $('msg').textContent = shortDate(curDate)+' 캡처를 지웠습니다.';
+};
 $('prev').onclick = ()=>{ curDate=addDays(curDate,-1); render(); };
 $('next').onclick = ()=>{ curDate=addDays(curDate,1); render(); };
 $('today').onclick = ()=>{ curDate=todayStr(); render(); };
