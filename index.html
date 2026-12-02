@@ -80,6 +80,7 @@
         <input type="date" id="datePick">
       </div>
     </div>
+    <div class="msg" id="dateNote"></div>
   </div>
 
   <div class="card">
@@ -102,7 +103,8 @@
 // 매일 같은 시간대가 반복되는 종별 (여러 날로 등록돼도 날마다 시작~끝 시각만 적용)
 const DAILY_TYPES = ['육아시간','모성보호시간','지각','조퇴','외출','임신검진','수유시간'];
 
-let records = [];
+let records = [];   // 모든 캡처를 합친 목록
+let segs = [];      // 캡처별 목록: {date:기준일, recs}
 let curDate = todayStr();
 
 const $ = id => document.getElementById(id);
@@ -190,11 +192,45 @@ function pad(t){ const [h,m]=t.split(':'); return h.padStart(2,'0')+':'+m; }
 
 function isDaily(type){ return DAILY_TYPES.some(k=>type.includes(k)); }
 
+// ---------- 캡처별 기준일 ----------
+// 캡처마다 "# 기준일 YYYY-MM-DD" 줄을 붙여 구분한다.
+// 그 날짜의 캡처가 있으면 그 캡처만 쓰고, 없을 때만 다른 날 캡처를 합쳐서 보여준다.
+const MARK_RE = /^#\s*기준일\s*(\d{4}-\d{2}-\d{2})\s*$/;
+function inferDate(recs){
+  // 캡처 안의 항목이 가장 많이 걸쳐 있는 날짜 = 그 캡처의 날짜
+  const cnt = {};
+  recs.forEach(r=>{
+    let d = r.sd, n = 0;
+    while(d <= r.ed && n < 62){ cnt[d] = (cnt[d]||0) + 1; d = addDays(d,1); n++; }
+  });
+  const ds = Object.keys(cnt);
+  if(!ds.length) return curDate;
+  const max = Math.max(...ds.map(d=>cnt[d]));
+  const top = ds.filter(d=>cnt[d]===max).sort();
+  return top.includes(curDate) ? curDate : top[0];
+}
+function splitSegs(text){
+  const raw = [{date:null, lines:[]}];
+  text.split(/\r?\n/).forEach(line=>{
+    const m = line.match(MARK_RE);
+    if(m) raw.push({date:m[1], lines:[]});
+    else raw[raw.length-1].lines.push(line);
+  });
+  return raw.map(s=>{
+    const recs = dedupe(parse(s.lines.join('\n')));
+    return {date: s.date || (recs.length ? inferDate(recs) : null), recs};
+  }).filter(s=>s.recs.length);
+}
+function recordsFor(date){
+  const own = segs.filter(s=>s.date===date);
+  return own.length ? dedupe(own.flatMap(s=>s.recs)) : records;
+}
+
 function compute(date){
   const ws = $('ws').value || '08:40', we = $('we').value || '16:40';
   const W0 = toMin(ws), W1 = toMin(we);
   const full=[], part=[];
-  records.forEach(r=>{
+  recordsFor(date).forEach(r=>{
     if(date < r.sd || date > r.ed) return;
     let s, e;
     if(isDaily(r.type)){ s=r.st; e=r.et; if(toMin(s)>=toMin(e)){ s=ws; e=we; } }
@@ -214,6 +250,9 @@ function esc(s){ return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt
 function render(){
   $('dateTitle').textContent = shortDate(curDate)+' ('+dow(curDate)+')';
   $('datePick').value = curDate;
+  $('dateNote').textContent = !records.length ? '' :
+    segs.some(s=>s.date===curDate) ? shortDate(curDate)+' 캡처 기준'
+    : '이 날짜 캡처가 없어 다른 날 캡처에서 추정한 목록입니다';
   const {full, part} = compute(curDate);
   $('cntFull').textContent = full.length;
   $('cntPart').textContent = part.length;
@@ -252,14 +291,15 @@ function dedupe(list){
 }
 function saveSrc(){ try{ localStorage.setItem('bujae_src', $('src').value); }catch(e){} }
 function run(){
-  records = dedupe(parse($('src').value));
+  segs = splitSegs($('src').value);
+  records = dedupe(segs.flatMap(s=>s.recs));
   saveSrc();
   const msg = $('msg');
   if(!records.length){ msg.innerHTML='<span class="warn">인식된 항목이 없습니다. 근무상황 목록 또는 결재 문서 목록 화면이 맞는지, 종별·기간·이름이 보이게 캡처했는지 확인해 주세요.</span>'; render(); return; }
   const names = new Set(records.map(r=>r.name)).size;
   msg.textContent = `${records.length}건 인식 (${names}명)`;
-  // 오늘 해당 항목이 없으면 가장 가까운 이후 날짜로 이동
-  if(!records.some(r=>curDate>=r.sd && curDate<=r.ed)){
+  // 보고 있는 날짜에 해당 항목이 없으면 가장 가까운 이후 날짜로 이동
+  if(!recordsFor(curDate).some(r=>curDate>=r.sd && curDate<=r.ed)){
     const after = records.map(r=>r.sd).filter(d=>d>=todayStr()).sort();
     if(after.length) curDate = after[0];
   }
@@ -320,12 +360,16 @@ async function ocrFile(file){
     await worker.setParameters({tessedit_pageseg_mode:'6'});
     const {data}=await worker.recognize(canvas);
     await worker.terminate();
+    const txt=data.text.replace(/ {2,}/g,'\t');
+    const newRecs=dedupe(parse(txt));
+    const capDate=newRecs.length ? inferDate(newRecs) : curDate;
     const prev=$('src').value.replace(/\s+$/,'');
-    $('src').value=(prev? prev+'\n' : '') + data.text.replace(/ {2,}/g,'\t');
+    $('src').value=(prev? prev+'\n' : '') + '# 기준일 '+capDate+'\n' + txt;
     om.textContent='';
-    const before=records.length;
+    curDate=capDate;
     run();
-    if(records.length) $('msg').textContent += ` · 이번 캡처로 ${records.length-before}건 추가`;
+    curDate=capDate; render();
+    if(records.length) $('msg').textContent += ` · 이번 캡처 ${newRecs.length}건 → ${shortDate(capDate)}(${dow(capDate)}) 목록으로 반영`;
     if(records.length) $('msg').textContent += ' — 이름·시각이 원본과 다르면 "인식된 글자 보기·고치기"에서 고친 뒤 [정리하기]를 누르세요.';
   }catch(e){
     om.innerHTML='<span class="warn">'+esc(e.message||String(e))+'</span>';
