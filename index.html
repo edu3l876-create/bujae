@@ -131,6 +131,8 @@ function parse(text){
   const out = [];
   let cellSplit = false;
   text.split(/\r?\n/).forEach(line=>{
+    const a = parseApproval(line);
+    if(a){ out.push(a); return; }
     const m = line.match(PAIR_RE);
     if(!m) return;
     let pre = line.slice(0, m.index);
@@ -146,6 +148,28 @@ function parse(text){
   if(out.length && !cellSplit) return out;
   // 2) 칸마다 줄이 나뉜 경우
   return parseById(text);
+}
+
+// 결재 문서 목록 형식: "근무상황신청 [조퇴]기간:20261202 14:40 ~ 20261202 16:40  결재권자  기안자ID  기안자명  직종"
+const T8 = String.raw`(\d{4})\s?(\d{2})\s?(\d{2})\s*(\d{1,2})\s*[:.;\-]{0,2}\s*(\d{2})`;
+const APPR_RE = new RegExp(T8 + String.raw`\s*[~∼〜\-–_]?\s*` + T8);
+function parseApproval(line){
+  const k = line.search(/기\s*간/);
+  if(k<0) return null;
+  const m = line.slice(k).match(APPR_RE);
+  if(!m) return null;
+  // 종별: '기간' 앞의 마지막 [ ] 안
+  const head = line.slice(0,k);
+  const b = head.lastIndexOf('[');
+  let type = b>=0 ? head.slice(b+1) : head;
+  type = type.replace(/\(\s*자녀명[^)]*\)?/,'').replace(/[\[\]\s]/g,'').replace(/[:：]$/,'') || '기타';
+  // 기안자명: 기간 뒤 한글 2~5자 덩어리 중 마지막 (맨 끝 한 글자 직종 칸은 제외)
+  const tail = line.slice(k + m.index + m[0].length);
+  const names = tail.match(/[가-힣]{2,5}/g);
+  if(!names) return null;
+  return {name:names[names.length-1], type,
+    sd:d2(m[1],m[2],m[3]), st:pad(m[4]+':'+m[5]),
+    ed:d2(m[6],m[7],m[8]), et:pad(m[9]+':'+m[10])};
 }
 
 function parseById(text){
@@ -217,7 +241,7 @@ function summaryText(){
 function run(){
   records = parse($('src').value);
   const msg = $('msg');
-  if(!records.length){ msg.innerHTML='<span class="warn">인식된 항목이 없습니다. 이름(아이디)·종별·기간이 포함되게 복사했는지 확인해 주세요.</span>'; render(); return; }
+  if(!records.length){ msg.innerHTML='<span class="warn">인식된 항목이 없습니다. 근무상황 목록 또는 결재 문서 목록 화면이 맞는지, 종별·기간·이름이 보이게 캡처했는지 확인해 주세요.</span>'; render(); return; }
   const names = new Set(records.map(r=>r.name)).size;
   msg.textContent = `${records.length}건 인식 (${names}명)`;
   // 오늘 해당 항목이 없으면 가장 가까운 이후 날짜로 이동
