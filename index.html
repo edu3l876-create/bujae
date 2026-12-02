@@ -121,56 +121,53 @@ function toMin(t){ const [h,m]=t.split(':').map(Number); return h*60+m; }
 function shortDate(s){ const [,m,d]=s.split('-').map(Number); return m+'/'+d; }
 function dow(s){ const [y,m,d]=s.split('-').map(Number); return '일월화수목금토'[new Date(y,m-1,d).getDay()]; }
 
-// 날짜·시각 (OCR 오차 허용: 공백 누락, ':' 대신 '.' 등)
-const DT = String.raw`(\d{4})\s*[-.]\s*(\d{1,2})\s*[-.]\s*(\d{1,2})\s*(\d{1,2})\s*[:.;]\s*(\d{2})`;
-const PAIR_RE = new RegExp(DT + String.raw`\s*[~∼〜\-–_]?\s*` + DT);
+// 날짜·시각 (OCR 오차 허용: 구분자 누락·오인식, ':'가 숫자나 '-'로 읽힘 등)
+const DATE = String.raw`(\d{4})[^\d\s~]?\s?(\d{1,2})[^\d\s~]?\s?(\d{1,2})`;
+const TIME = String.raw`(\d{1,2}[:.;,\-_\]】]{0,2}\d{2,3})`;
+const PAIR_RE = new RegExp(DATE + String.raw`\s*` + TIME + String.raw`\s*[~∼〜\-–_]{0,2}\s*` + DATE + String.raw`\s*` + TIME);
 function d2(y,m,d){ return y+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0'); }
+function fixTime(t){
+  let g = t.replace(/\D/g,'');
+  if(g.length>=5) g = g.slice(0,2)+g.slice(-2);      // 18200 → 18:00 (':'가 숫자로 읽힘)
+  if(g.length===3) g = '0'+g;
+  let h = +g.slice(0,2), m = +g.slice(2,4);
+  if(m>59) m = 0;
+  if(h>23) h = +String(h)[0];
+  return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0');
+}
+function validDate(y,mo,d){ return +mo>=1 && +mo<=12 && +d>=1 && +d<=31; }
+
+function parseLine(line){
+  const m = line.match(PAIR_RE);
+  if(!m || !validDate(m[1],m[2],m[3]) || !validDate(m[5],m[6],m[7])) return null;
+  const rec = {sd:d2(m[1],m[2],m[3]), st:fixTime(m[4]), ed:d2(m[5],m[6],m[7]), et:fixTime(m[8])};
+  const pre = line.slice(0, m.index), tail = line.slice(m.index + m[0].length);
+  const k = pre.search(/기\s*간/);
+  if(k>=0 || /신청/.test(pre)){
+    // 결재 문서 목록: "근무상황신청 [조퇴]기간:… 결재권자 기안자ID 기안자명 직종"
+    const head = k>=0 ? pre.slice(0,k) : pre;
+    const b = head.lastIndexOf('[');
+    let type = b>=0 ? head.slice(b+1) : head;
+    type = type.replace(/\(\s*자녀명[^)]*\)?/,'').replace(/[\[\]\s:：]/g,'') || '기타';
+    const names = tail.match(/[가-힣]{2,5}/g);
+    if(!names) return null;
+    return {name:names[names.length-1], type, ...rec};
+  }
+  // 근무상황 목록: "이름(J101…)  종별  기간"
+  let p = pre.replace(/[\(\[{]?[\]\[|!Jj1lI)(}]*\d{6,}\s*[\)\]}]*/g, ' ');
+  const hm = p.match(/[가-힣]{2,5}/);
+  if(!hm) return null;
+  let type = p.slice(hm.index + hm[0].length).replace(/[\t|]+/g,' ').replace(/\s+/g,' ').trim();
+  type = type.replace(/^[^가-힣]+/, '').replace(/[^가-힣()]+$/,'') || '기타';
+  return {name:hm[0], type, ...rec};
+}
 
 function parse(text){
-  // 1) 한 줄에 한 행이 있는 경우 (캡처 인식 결과, 표 복사)
   const out = [];
-  let cellSplit = false;
-  text.split(/\r?\n/).forEach(line=>{
-    const a = parseApproval(line);
-    if(a){ out.push(a); return; }
-    const m = line.match(PAIR_RE);
-    if(!m) return;
-    let pre = line.slice(0, m.index);
-    pre = pre.replace(/\(?[\]\[|Jj1lI)(]*\d{6,}\s*\)?/g, ' ');   // (J101015383) 및 인식 오차 제거
-    const hm = pre.match(/[가-힣]{2,5}/);
-    if(!hm){ cellSplit = true; return; }
-    let type = pre.slice(hm.index + hm[0].length).replace(/[\t|]+/g,' ').replace(/\s+/g,' ').trim();
-    type = type.replace(/^[^가-힣]+/, '') || '기타';
-    out.push({name:hm[0], type,
-      sd:d2(m[1],m[2],m[3]), st:pad(m[4]+':'+m[5]),
-      ed:d2(m[6],m[7],m[8]), et:pad(m[9]+':'+m[10])});
-  });
-  if(out.length && !cellSplit) return out;
-  // 2) 칸마다 줄이 나뉜 경우
-  return parseById(text);
+  text.split(/\r?\n/).forEach(line=>{ const r = parseLine(line); if(r) out.push(r); });
+  return out.length ? out : parseById(text);
 }
 
-// 결재 문서 목록 형식: "근무상황신청 [조퇴]기간:20261202 14:40 ~ 20261202 16:40  결재권자  기안자ID  기안자명  직종"
-const T8 = String.raw`(\d{4})\s?(\d{2})\s?(\d{2})\s*(\d{1,2})\s*[:.;\-]{0,2}\s*(\d{2})`;
-const APPR_RE = new RegExp(T8 + String.raw`\s*[~∼〜\-–_]?\s*` + T8);
-function parseApproval(line){
-  const k = line.search(/기\s*간/);
-  if(k<0) return null;
-  const m = line.slice(k).match(APPR_RE);
-  if(!m) return null;
-  // 종별: '기간' 앞의 마지막 [ ] 안
-  const head = line.slice(0,k);
-  const b = head.lastIndexOf('[');
-  let type = b>=0 ? head.slice(b+1) : head;
-  type = type.replace(/\(\s*자녀명[^)]*\)?/,'').replace(/[\[\]\s]/g,'').replace(/[:：]$/,'') || '기타';
-  // 기안자명: 기간 뒤 한글 2~5자 덩어리 중 마지막 (맨 끝 한 글자 직종 칸은 제외)
-  const tail = line.slice(k + m.index + m[0].length);
-  const names = tail.match(/[가-힣]{2,5}/g);
-  if(!names) return null;
-  return {name:names[names.length-1], type,
-    sd:d2(m[1],m[2],m[3]), st:pad(m[4]+':'+m[5]),
-    ed:d2(m[6],m[7],m[8]), et:pad(m[9]+':'+m[10])};
-}
 
 function parseById(text){
   const nameRe = /([가-힣A-Za-z·]{2,})\s*\(\s*[A-Za-z]?\d{5,}\s*\)/g;
@@ -238,9 +235,20 @@ function summaryText(){
   return t.trim();
 }
 
+// 같은 기간·시각에 이름이 한 글자만 다르면(인식 오차) 같은 항목으로 봄
+function sameName(a,b){
+  if(a===b) return true;
+  if(a.length!==b.length) return false;
+  let diff=0; for(let i=0;i<a.length;i++) if(a[i]!==b[i]) diff++;
+  return diff<=1 && a.length>=3;
+}
 function dedupe(list){
-  const seen=new Set();
-  return list.filter(r=>{ const k=[r.name,r.type,r.sd,r.st,r.ed,r.et].join('|'); if(seen.has(k)) return false; seen.add(k); return true; });
+  const kept=[];
+  list.forEach(r=>{
+    const dup = kept.some(k=> k.sd===r.sd && k.st===r.st && k.ed===r.ed && k.et===r.et && sameName(k.name,r.name));
+    if(!dup) kept.push(r);
+  });
+  return kept;
 }
 function saveSrc(){ try{ localStorage.setItem('bujae_src', $('src').value); }catch(e){} }
 function run(){
@@ -276,11 +284,12 @@ function prepImage(file){
     const img=new Image();
     img.onload=()=>{
       const scale=Math.min(4, Math.max(1.5, 2600/img.width));
-      const W=Math.round(img.width*scale), H=Math.round(img.height*scale);
-      const c=document.createElement('canvas'); c.width=W; c.height=H;
+      const W=Math.round(img.width*scale), H=Math.round(img.height*scale), P=60;  // 가장자리 행이 빠지지 않게 여백 추가
+      const c=document.createElement('canvas'); c.width=W+P*2; c.height=H+P*2;
       const g=c.getContext('2d'); g.imageSmoothingQuality='high';
-      g.drawImage(img,0,0,W,H);
-      const d=g.getImageData(0,0,W,H), p=d.data;
+      g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height);
+      g.drawImage(img,P,P,W,H);
+      const d=g.getImageData(0,0,c.width,c.height), p=d.data;
       let lo=255, hi=0;
       for(let i=0;i<p.length;i+=4){ const v=0.299*p[i]+0.587*p[i+1]+0.114*p[i+2]; p[i]=v; if(v<lo)lo=v; if(v>hi)hi=v; }
       const k = hi>lo ? 255/(hi-lo) : 1;
